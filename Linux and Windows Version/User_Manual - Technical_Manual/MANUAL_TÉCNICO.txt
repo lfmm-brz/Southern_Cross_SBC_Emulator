@@ -1,0 +1,819 @@
+==============================================================================
+ Z80 SOUTHERN CROSS SBC EMULATOR — MANUAL TÉCNICO
+ Rev 3.3
+==============================================================================
+
+Sumário
+  1.  Arquitetura geral
+  2.  Mapa de memória
+  3.  Portas de I/O
+  4.  CPU Z80
+  5.  SerialPort (bit-bang)
+  6.  ACIA 6850
+  7.  HD44780 (LCD 20x4)
+  8.  Matriz 8x8 e Relés
+  9.  Displays de 7 segmentos e teclado
+  10. Single-step de hardware (SSTEP)
+  11. Breakpoints e run_until_breakpoint
+  12. Software step
+  13. Aliasing visual em loops apertados
+  14. FilePicker e hexutil
+  15. PTYBridge
+  16. Limitações conhecidas
+
+
+------------------------------------------------------------------------------
+ 1. ARQUITETURA GERAL
+------------------------------------------------------------------------------
+
+Módulos:
+
+    main.py         Ponto de entrada. Carrega ROM, cria SBC, PTYs e GUI.
+    sbc.py          Hardware: Memory, HD44780, SerialPort, ACIA6850, SBC.
+    z80.py          CPU Z80 (implementação compacta).
+    gui.py          Interface Pygame (single-screen) + FilePicker + GUI.
+    pty_serial.py   Bridge PTY ↔ serial port emulado.
+    hexutil.py      Utilidades Intel HEX (load/save).
+    z80disasm.py    Desassemblador (importado por gui.py para o painel de
+                    disassembler).
+
+Fluxo de execução da GUI:
+
+    GUI.run()
+      loop 60 Hz:
+        handle_events()
+        if not file_picker and not paused:
+            hit = sbc.run_until_breakpoint(clock_hz // 60, breakpoints, skip)
+            if hit: paused = True; breakpoint_hit = hit
+        draw()
+        flip()
+        clock.tick(60)
+
+
+------------------------------------------------------------------------------
+ 2. MAPA DE MEMÓRIA
+------------------------------------------------------------------------------
+
+    0x0000-0x1FFF   ROM (8 KB, somente leitura por write())
+    0x2000-0x3FFF   RAM do usuário (8 KB, leitura/escrita)
+    0x4000-0xFFFF   Retorna 0xFF em read(), ignora write()
+
+    force_write()   Permite escrever na ROM (usado pelo modo de edição e
+                    pelo carregamento de HEX).
+
+Memória é implementada por bytearray. `read()` faz `addr &= 0xFFFF`.
+
+Áreas de RAM reservadas pelo firmware do monitor (convenções do SCMonitor):
+    0x3F31-0x3F32   Bytes de identificação do handler SSTEP (a GUI
+                    inspeciona estes bytes para detectar se o monitor
+                    está no loop SSTEP aguardando tecla)
+    0x3F41-0x3F50   Registradores salvos pelo SSTEP (PC, AF, BC, DE, HL,
+                    IX, IY, SP — 16 bytes)
+    0x3E00          Buffer 8x8 da matriz (convenção do firmware — ver
+                    nota na seção 8)
+
+
+------------------------------------------------------------------------------
+ 3. PORTAS DE I/O
+------------------------------------------------------------------------------
+
+Endereço   Direção   Uso
+--------   -------   -------------------------------------------------------
+0x80       R/W       IO0 — dados da matriz 8x8 (armazena em io0_value)
+0x81       W         IO1 — relés (relay_state, 8 bits)
+0x82       W         IO2 — scan da matriz (one-hot; carrega io0_value na
+                     linha selecionada do matrix_buffer)
+0x84       W         SEG — latch de segmentos (7 bits + ponto decimal)
+0x85       W         SCAN — latch de scan dos displays:
+                       bits 0-5: seleção one-hot do dígito (remap [5,4,3,2,1,0])
+                       bit  6:   TX serial (bit-bang)
+                       bit  7:   speaker
+0x86       R         KEY — leitura do teclado + status serial:
+                       bits 0-4: código de tecla (0x00-0x13)
+                       bit  5:   1 se alguma tecla está pressionada
+                       bit  6:   1 se SHIFT NÃO está pressionado (invertido)
+                       bit  7:   linha RX serial (bit-bang)
+0x87       W         Toggle do single-step de hardware (single_step_enabled)
+0x88       R/W       ACIA 6850: status (R) / controle (W)
+0x89       R/W       ACIA 6850: dados RX (R) / dados TX (W)
+0x90       W         LCD: barramento de dados
+0x91       W         LCD: controle (RS=bit0, E=bit1)
+
+Demais portas em 0x80-0x87: armazenadas no array self.port[] mas sem
+efeito colateral. Portas fora de 0x80-0x87 retornam 0xFF.
+
+
+------------------------------------------------------------------------------
+ 4. CPU Z80
+------------------------------------------------------------------------------
+
+4.1 Registradores
+
+    Principais: A, F, B, C, D, E, H, L, IX, IY, SP, PC, I, R, IFF1, IFF2, IM
+    Alternativos (EX AF,AF' / EXX): A2, F2, B2, C2, D2, E2, H2, L2
+    Halted flag
+
+4.2 Flags
+
+    CF = 0x01, NF = 0x02, PF = 0x04, HF = 0x10, ZF = 0x40, SF = 0x80
+
+4.3 Prefixos
+
+    CB   Operações de bit/rotação (registradores e (HL))
+    ED   Bloco (LDI/LDD/CPI/CPD/INI/IND/OUTI/OUTD), SBC/ADC HL, IM, LD A,I/R,
+         IN/OUT (C)
+    DD   IX (prefixo)
+    FD   IY (prefixo)
+    DDCB / FDCB   Bit/rotação com (IX+d) / (IY+d)
+
+4.4 Particularidades da implementação
+
+    - IX/IY: `_idx` (0=HL, 1=IX, 2=IY) controla o par de 16 bits ativo
+      durante a execução do prefixo DD/FD. `_idx_addr` é o endereço
+      deslocado (IX+d)/(IY+d) usado por opcodes com (HL) ou (IX+d).
+
+    - `get_r()/set_r()` mapeiam os registradores 8-bit. Com `_idx` != 0,
+      os registradores 4 e 5 (H/L) viram IXH/IXL (parte alta/baixa de IX).
+      O registrador 6 (`(HL)`) usa `_idx_addr` quando `_idx` != 0.
+
+    - `get_rp()/set_rp()` retornam BC/DE/(HL ou IX ou IY)/SP.
+
+    - `interrupt(data)` implementa IM 0, 1 e 2. Só dispara se IFF1=1.
+      Se halted, limpa o flag halted (PC já aponta para a instrução
+      seguinte ao HALT).
+
+    - DAA: implementação completa (correção de nibble baixo e alto).
+
+    - HALT: simplesmente marca `self.halted = True`. O step retorna 4
+      ciclos. A instrução seguinte só será executada quando uma interrupção
+      for aceita (IFF1=1).
+
+    - Opcode 0xCB com (HL): 15 ciclos; 0xED com bloqueio: 21 ciclos.
+
+4.5 Ciclos por instrução
+
+    Os ciclos são aproximados aos valores padrão do Z80. Não são
+    precisos ciclo-a-ciclo em todos os casos, mas o total é coerente para
+    temporização (serial, ACIA, etc.).
+
+
+------------------------------------------------------------------------------
+ 5. SERIALPORT (BIT-BANG)
+------------------------------------------------------------------------------
+
+5.1 Parâmetros
+
+    bit_time_cycles = clock_hz // 4800
+    Ex.: com clock_hz = 4_000_000 → 833 ciclos por bit.
+
+5.2 TX (Z80 → exterior)
+
+    O firmware escreve o bit em IO port 0x85 bit 6 via OUT (85h),A.
+    `SerialPort.set_tx(level, current_cycle)` detecta:
+        - Borda de descida (1 → 0) = start bit
+        - Só aceita start bit se o último nível alto durou >= bit_time
+          (evita re-disparo em glitches)
+    Após o start bit, `tick()` amostra os 8 bits de dados em intervalos
+    de bit_time, a partir de `current_cycle + bit_time + bit_time/2`
+    (meio do primeiro data bit).
+
+    Quando os 8 bits são completados:
+        - Append em self.received[] (histórico)
+        - Chama self.on_tx_byte(byte) — o PTYBridge registra essa callback
+          para escrever o byte na PTY.
+
+5.3 RX (exterior → Z80)
+
+    O PTYBridge (ou outro cliente) chama `send_byte(byte)`, que empurra
+    para `rx_queue`. `tick()` consome um byte por vez:
+        - Start bit: rx_line = 0 por 1 bit_time
+        - 8 bits de dados (LSB primeiro)
+        - Stop bit: rx_line = 1
+    O bit atual é lido pelo firmware em IO port 0x86 bit 7.
+
+5.4 Buffer
+
+    rx_queue é uma deque. Sem limite rígido (o PTY reader pode acumular).
+    Em uso normal, o firmware consome em tempo real.
+
+5.5 Timing
+
+    Serial é ticked a cada `SBC.step()`, com `self.cycles` (ciclo total
+    acumulado). Não usa instruções de "wait" — tudo por polling.
+
+
+------------------------------------------------------------------------------
+ 6. ACIA 6850
+------------------------------------------------------------------------------
+
+6.1 Parâmetros
+
+    byte_time = (clock_hz // 4800) * 10
+    Ex.: 4 MHz → 8330 ciclos por byte.
+
+6.2 Registradores
+
+    Control (write, 0x88) / Status (read, 0x88)
+    Data    (write, 0x89) / Data   (read, 0x89)
+
+6.3 Status bits
+
+    0x01  RDRF  (Receive Data Register Full)
+    0x02  TDRE  (Transmit Data Register Empty)
+    0x04  DCD   (Data Carrier Detect — sempre 1)
+    0x08  CTS   (Clear To Send — sempre 1)
+    0x10  FE    (Framing Error)
+    0x20  OVRN  (Overrun)
+    0x40  PE    (Parity Error)
+    0x80  IRQ   (Interrupt Request)
+
+6.4 Reset
+
+    Escrever 0x03 no control register (bits 0-1 = 11) executa master reset.
+
+6.5 TX throttling
+
+    `write_data(val, current_cycle)`:
+        - Se tx_pending já existe, ignora (buffer de 1 byte)
+        - Senão: tx_pending = val; tx_ready_at = current_cycle + byte_time
+        - Limpa TDRE no status
+    `tick(current_cycle)`:
+        - Quando current_cycle >= tx_ready_at: chama on_tx_byte(val)
+          (o PTYBridge escreve na PTY), limpa tx_pending, seta TDRE.
+
+6.6 RX
+
+    `send_byte(byte)`:
+        - Se rx_buffer tem 256+ bytes: seta OVRN, descarta
+        - Senão: append
+    `read_data()`:
+        - Popleft do buffer; limpa RDRF se ficou vazio
+        - Incrementa rx_bytes
+
+    `read_status()`:
+        - Se rx_buffer: seta RDRF
+        - Se rx_buffer > 1: seta OVRN
+        - Se vazio: limpa RDRF
+
+
+------------------------------------------------------------------------------
+ 7. HD44780 (LCD 20x4)
+------------------------------------------------------------------------------
+
+7.1 Interface
+
+    Porta 0x90 = barramento de dados (D0-D7)
+    Porta 0x91 = controle:
+        bit 0: RS (0 = comando, 1 = caractere)
+        bit 1: E  (enable; write ocorre na borda de descida)
+
+7.2 Endereçamento de linhas
+
+    LINE_ADDRS = [0x00, 0x40, 0x14, 0x54]
+    Linha 0: 0x00-0x13
+    Linha 1: 0x40-0x53
+    Linha 2: 0x14-0x27
+    Linha 3: 0x54-0x67
+
+7.3 Memória
+
+    DDRAM: 256 bytes (endereço 0x00-0xFF)
+    CGRAM: 64 bytes (não usado pela GUI)
+
+7.4 Comandos suportados
+
+    0x80 | addr    Set DDRAM address
+    0x40 | addr    Set CGRAM address
+    0x20-0x3F      Function set (ignorado — assume 8 bits, 2 linhas)
+    0x10-0x1F      Cursor/display shift (ignorado)
+    0x08-0x0F      Display control: D (bit2), C (bit1), B (bit0)
+    0x04-0x07      Entry mode: incrementa/decrementa (bit1)
+    0x02-0x03      Return home
+    0x01           Clear display (zera DDRAM e addr)
+
+7.5 Leitura
+
+    `read_status()` sempre retorna 0x00 (busy flag nunca setado).
+    `read_data()` não é usado (retorna 0x00).
+
+7.6 Cursor
+
+    `get_cursor_pos()` procura (row, col) a partir de self.addr usando
+    LINE_ADDRS. Retorna None se o endereço estiver fora das linhas.
+
+7.7 Limitações
+
+    - Não suporta caracteres customizados (CGRAM) na GUI.
+    - Não implementa timing busy (busy flag sempre 0).
+
+
+------------------------------------------------------------------------------
+ 8. MATRIZ 8x8 E RELÉS
+------------------------------------------------------------------------------
+
+8.1 Matriz 8x8
+
+    Firmware típico:
+        OUT (80h), A     ; A = dados a escrever (io0_value)
+        OUT (82h), A     ; A = máscara one-hot (seleciona linha)
+        → a linha selecionada recebe io0_value no matrix_buffer
+
+    Implementação:
+        - io0_value é capturado no OUT (80h)
+        - No OUT (82h), se val é one-hot (val & (val-1) == 0 e val != 0):
+            seleciona a linha r tal que val & (1 << (7-r))
+            matrix_buffer[r] = io0_value
+
+    Display 8x8 é renderizado a partir de matrix_buffer (8 bytes).
+
+    NOTA: O buffer 3E00h mencionado nas dicas da GUI e em docs é uma
+    convenção do FIRMWARE (que copia matrix_buffer para RAM em 0x3E00
+    para acesso via monitor). O emulador NÃO escreve em 0x3E00 — a
+    representação viva da matriz é matrix_buffer (bytearray(8) do SBC).
+
+8.2 Relés
+
+    Porta 0x81 (W): relay_state = val (8 bits)
+    Cada bit acende um LED azul no painel Peripherals.
+
+
+------------------------------------------------------------------------------
+ 9. DISPLAYS DE 7 SEGMENTOS E TECLADO
+------------------------------------------------------------------------------
+
+9.1 Displays
+
+    6 dígitos latched via portas 0x84 (SEG) e 0x85 (SCAN).
+    Quando o firmware escreve SEG, o valor é gravado em seg_latch.
+    Quando escreve SCAN, os bits 0-5 selecionam o dígito (via remap) e
+    seg_latch é copiado para digit_latch[pos].
+
+    Remap: sel & (1 << remap[pos]) → digit_latch[pos] = seg_latch
+           remap = [5, 4, 3, 2, 1, 0]
+
+    Ou seja:
+        Bit 0 do SCAN → digit_latch[5] (dígito mais à direita)
+        Bit 5 do SCAN → digit_latch[0] (dígito mais à esquerda)
+
+    Multiplexação da direita para a esquerda — convenção comum em displays
+    multiplexados.
+
+9.2 Teclado (4x5)
+
+    Matriz física: 4 linhas x 5 colunas = 20 teclas.
+    Mapeamento de código (bits 0-4 da porta 0x86):
+
+        Linha 1:  Fn(10)  0(00)  1(01)  2(02)  3(03)
+        Linha 2:  AD(11)  4(04)  5(05)  6(06)  7(07)
+        Linha 3:  +(12)   8(08)  9(09)  A(0A)  B(0B)
+        Linha 4:  -(13)   C(0C)  D(0D)  E(0E)  F(0F)
+
+    O firmware lê o código em IO port 0x86:
+        bits 0-4: código (0x00-0x13)
+        bit  5:   1 se alguma tecla está pressionada
+        bit  6:   1 se SHIFT NÃO está pressionado
+        bit  7:   linha RX serial
+
+    A GUI armazena o código atual em sbc.key_code e o estado do SHIFT
+    em sbc.shift_pressed.
+
+    Quando key_code é None, o firmware lê bits 0-4 = 0 e bit 5 = 0.
+    Quando key_code está setado, o firmware lê bits 0-4 = (key_code & 0x1F)
+    e bit 5 = 1.
+
+9.3 Mapeamento físico (teclado do PC)
+
+    pygame.K_0..K_9    → 0x00..0x09
+    pygame.K_a..K_f    → 0x0A..0x0F
+    pygame.K_F1        → 0x10 (Fn)
+    pygame.K_TAB       → 0x11 (AD)  — com lógica especial (ver seção 12)
+    pygame.K_PLUS, K_EQUALS, K_KP_PLUS   → 0x12
+    pygame.K_MINUS, K_KP_MINUS           → 0x13
+
+    Nota: pygame.K_0..K_9 são lidos em ordem; A-F são lowercase
+    (K_a..K_f), independentemente de Caps Lock.
+
+9.4 Repetição automática
+
+    pygame.key.set_repeat(300, 50) — 300 ms de delay inicial, 50 ms
+    entre repetições.
+
+
+------------------------------------------------------------------------------
+ 10. SINGLE-STEP DE HARDWARE (SSTEP)
+------------------------------------------------------------------------------
+
+10.1 Mecanismo (fiel ao hardware)
+
+    O hardware original usa um flip-flop 74HC74 para injetar INT no Z80
+    após UMA instrução executada fora da ROM. O emulador simula isso em
+    SBC.step():
+
+        pc_before = self.cpu.PC
+        c = self.cpu.step()
+        self.cycles += c
+        self.serial.tick(self.cycles)
+        if self.acia_enabled:
+            self.acia.tick(self.cycles)
+        if (self.single_step_enabled
+                and pc_before >= 0x2000
+                and self.cpu.IFF1):
+            self.cpu.interrupt()
+
+    Condições para disparar INT:
+        1. single_step_enabled = True (porta 0x87 foi escrita)
+        2. pc_before >= 0x2000 (gate de endereço — fora da ROM)
+        3. IFF1 = 1 (interrupções habilitadas pelo firmware)
+
+10.2 Gate de endereço
+
+    pc_before >= 0x2000 é equivalente a "fora da ROM" e permite que
+    syscalls (RST 30h) passem por cima do INT — o handler do SSTEP está
+    em 0x04xx (< 0x2000), então o INT não dispara durante a syscall
+    (fiel ao hardware real).
+
+10.3 Handler SSTEP (firmware)
+
+    Localização típica: 0x04xx (dentro da ROM).
+    Ações do SSTEP:
+        1. Salva registradores em 0x3F41-0x3F50 (PC, AF, BC, DE, HL,
+           IX, IY, SP — 16 bytes, little-endian).
+        2. Exibe nos displays de 7 segmentos o nome e valor do primeiro
+           registrador (PC por padrão).
+        3. Aguarda tecla:
+           - AD    → RETPGM (executa 1 instrução e retorna ao SSTEP)
+           - + / - → navega entre registradores
+           - Fn    → RETMON (volta ao monitor; flip-flop continua ON)
+
+10.4 Detecção pelo GUI
+
+    A GUI detecta que o monitor está no loop SSTEP inspecionando os bytes
+    em 0x3F31 e 0x3F32:
+
+        pairs = {
+            (0x39, 0x73), (0x71, 0x77), (0x39, 0x7C), (0x79, 0x5E),
+            (0x38, 0x74), (0x76, 0x06), (0x6E, 0x06), (0x73, 0x6D)
+        }
+        return (d0, d1) in pairs
+
+    Esses são pares de opcodes de instruções do handler (em diferentes
+    versões/variações do firmware) que identificam unicamente o loop.
+    Os registradores exibidos no painel Debugger são lidos de
+    0x3F41-0x3F50.
+
+10.5 Estado do painel Debugger
+
+    A GUI exibe o painel "user code" quando _show_user_debugger() é
+    verdadeiro:
+
+        _show_user_debugger() = _is_user_code() or _in_sstep()
+        _is_user_code()       = 0x2000 <= cpu.PC < 0x4000
+        _in_sstep()           = (mem.read(0x3F31), mem.read(0x3F32)) in pairs
+
+    Caso contrário, exibe o painel "monitor" (só o indicador de HW STEP
+    e o banner de pausa).
+
+10.6 Caixa azul de disassembler
+
+    Visível quando single_step_enabled OR paused. Mostra a instrução em
+    PC (ou no PC do SSTEP, se _in_sstep for verdadeiro):
+
+        @<PC>h
+        <bytes>
+        <mnemônico>
+
+    Fonte: z80disasm.disassemble_one(mem, pc) → (size, mnemonic).
+
+
+------------------------------------------------------------------------------
+ 11. BREAKPOINTS E run_until_breakpoint
+------------------------------------------------------------------------------
+
+11.1 Estrutura
+
+    self.breakpoints : set de endereços (int)
+    self.breakpoint_hit : endereço do último hit (ou None)
+    self.skip_bp_once   : endereço a ignorar na próxima checagem (ou None)
+
+11.2 run_until_breakpoint (SBC)
+
+    Assinatura:
+        def run_until_breakpoint(self, max_cycles, breakpoints, skip_pc=None):
+            ...
+
+    Comportamento:
+        - Se breakpoints está vazio: executa max_cycles direto.
+        - Caso contrário, para ANTES de executar cada instrução, se o PC
+          estiver em breakpoints.
+        - Se skip_pc == PC da primeira checagem: pula essa checagem uma
+          única vez (permite "continue" após hit).
+        - Retorna o endereço do BP atingido, ou None.
+
+    Detalhe importante: o primeiro passo após Run é sempre executado
+    (a verificação de BP ocorre no início de cada iteração, mas não há
+    "step antes de checar" — na prática, se você deu F5 com skip_bp_once
+    definido, a primeira checagem é pulada e a instrução no BP executa).
+
+11.3 Fluxo de pausa
+
+    GUI.run():
+        hit = sbc.run_until_breakpoint(clock_hz // 60, breakpoints, skip)
+        skip_bp_once = None
+        if hit is not None:
+            paused = True
+            breakpoint_hit = hit
+
+    Ao retomar com F5:
+        if paused and breakpoint_hit is not None:
+            skip_bp_once = breakpoint_hit
+        paused = False
+        breakpoint_hit = None
+
+11.4 Limpeza (F8 / F2)
+
+    F8:
+        breakpoints.clear()
+        skip_bp_once = None
+        if breakpoint_hit is not None:
+            breakpoint_hit = None
+            if paused:
+                paused = False
+                if single_step_enabled:
+                    single_step_enabled = False
+
+    F2 (Reset):
+        sbc.reset()
+        paused = False
+        breakpoint_hit = None
+        skip_bp_once = None
+
+
+------------------------------------------------------------------------------
+ 12. SOFTWARE STEP
+------------------------------------------------------------------------------
+
+12.1 Acionamento
+
+    - Tecla Tab (física) ou botão AD (virtual)
+    - Só quando: paused == True AND single_step_enabled == False
+
+    Também pode ser acionado pelo handler de clique no teclado virtual:
+
+        if paused and not single_step_enabled and code == 0x11:
+            self._software_step()
+
+12.2 Implementação (_software_step)
+
+    if not paused or single_step_enabled:
+        return
+
+    if hasattr(self.sbc, "step_instruction"):
+        self.sbc.step_instruction()
+        return
+    if hasattr(self.sbc.cpu, "step"):
+        self.sbc.cpu.step()
+        return
+
+    # fallback (código morto — cpu.step sempre existe)
+    pc = self.sbc.cpu.PC
+    size, mnemonic = disassemble_one(...)
+    nexts = self._possible_next_pcs(pc, size, mnemonic)
+    ...
+
+12.3 Comportamento atual
+
+    Como Z80.step() sempre existe, o ramo ativo é sempre:
+
+        self.sbc.cpu.step()
+
+    Isso executa UMA instrução do Z80, mas NÃO chama:
+        - sbc.cycles += c
+        - serial.tick()
+        - acia.tick()
+        - o gate de SSTEP (pc_before >= 0x2000 AND IFF1)
+
+    Consequências:
+        - O serial/ACIA ficam "congelados" em timing durante o software
+          step. Ao retomar com F5, o timing volta a progredir.
+        - Breakpoints NÃO são verificados (é apenas 1 instrução executada).
+        - O painel de 7 segmentos NÃO é atualizado pelo firmware (que não
+          está rodando).
+        - O disassembler é apenas informativo (não é usado no fluxo).
+
+12.4 Fallback (_possible_next_pcs)
+
+    Código NÃO executado atualmente (porque cpu.step existe). Foi escrito
+    para o caso de um SBC hipotético sem step_instruction nem cpu.step.
+    Calcula os possíveis próximos PCs a partir do disassembly (JP, CALL,
+    JR, DJNZ, RET, RETI, RETN, RST), executa via run_until_breakpoint
+    com um BP temporário no conjunto.
+
+    Trata self-loop (loop curto que retorna ao mesmo PC) limitando a
+    23 ciclos (HALT-like); caso contrário, 64 ciclos.
+
+12.5 Diferença prática em relação ao SSTEP
+
+    SSTEP (hardware step ON):
+        - O firmware do monitor roda, salva registradores em 0x3F41-0x3F50,
+          atualiza os displays, espera tecla (AD).
+        - O painel Debugger lê registradores de 0x3F41-0x3F50.
+        - O PC exibido é o PC salvo pelo firmware.
+
+    Software step (HW step OFF):
+        - A CPU executa 1 instrução direto.
+        - O painel Debugger lê registradores vivos do Z80.
+        - O PC exibido é cpu.PC.
+
+
+------------------------------------------------------------------------------
+ 13. ALIASING VISUAL EM LOOPS APERTADOS
+------------------------------------------------------------------------------
+
+13.1 Causa
+
+    GUI.run() executa exatamente clock_hz // 60 ciclos por frame (60 Hz).
+    O draw() só acontece ao final do bloco.
+
+    Se um loop apertado consome N T-states e (clock_hz // 60) é múltiplo
+    exato de N, o PC termina cada frame exatamente no mesmo endereço do
+    loop (aliasing estroboscópico).
+
+13.2 Exemplo concreto
+
+    Loop:  DEC A (4) + INC B (4) + LD (HL),A (7) + JP START (10) = 25 T
+
+    Com clock_hz = 1.5 MHz:  clock_hz // 60 = 25000
+    25000 / 25 = 1000 iterações exatas por frame → PC sempre em START
+
+    Com clock_hz = 4 MHz:    clock_hz // 60 = 66666
+    66666 / 25 = 2666.64 → PC varia (não é aliasing)
+
+13.3 Verificação empírica
+
+    No exemplo do "Aliasing.txt":
+        AF=4EA0 → A=0x4E (78)
+        BC=B400 → B=0xB4 (180)
+        soma = 78 + 180 = 258 ≡ 2 (mod 256)
+
+    Isso confirma 179 iterações (1-179 ≡ 78; 1+179 ≡ 180) — o loop rodou
+    179 vezes no último frame antes da captura, mas o PC sempre caiu em
+    2006 (aliasing).
+
+13.4 Mitigações
+
+    - Breakpoints em endereços dentro do loop (a execução para ANTES de
+      executar, revelando o PC real).
+    - Single-step (SSTEP via Fn+7 ou Tab no software step).
+    - Ajustar o clock do emulador para um valor não múltiplo de 25*60.
+    - Adicionar HALT ou loop de delay no código do usuário.
+
+
+------------------------------------------------------------------------------
+ 14. FILEPICKER E HEXUTIL
+------------------------------------------------------------------------------
+
+14.1 FilePicker (gui.py)
+
+    Uso: Ctrl+O (load) / Ctrl+S (save).
+
+    - Listagem de arquivos: filtra por extensões, diretórios primeiro
+      (ordem: tipo, nome em minúsculas).
+    - Navegação: clique em diretório, botão "Up Dir".
+    - Modo save: input de texto editável (cursor, seleção, etc.).
+    - Scroll: roda do mouse (pygame.MOUSEWHEEL) quando o cursor está
+      sobre o FilePicker.
+    - Botões: Cancel, Up Dir, Open/Save.
+    - Esc fecha o picker sem ação.
+
+    Implementação do input no modo save:
+        - K_BACKSPACE / K_DELETE / K_LEFT / K_RIGHT / K_HOME / K_END
+        - Caracteres ASCII 32-126 inseridos na posição do cursor
+
+14.2 hexutil
+
+    parse_intel_hex(text) → (start_addr, bytes)
+        - Lê registros tipo 0 (dados) e tipo 1 (EOF)
+        - Ignora tipo 2/3/4/5
+        - Ordena registros por endereço
+        - Lacunas preenchidas com 0xFF
+        - Retorna (0, b'') se não houver registros
+
+    to_intel_hex(start_addr, data) → str
+        - Gera linhas de 16 bytes
+        - Omitе linhas inteiramente zeradas (economia)
+        - Termina com ':00000001FF'
+        - Checksum: (-sum(bytes)) & 0xFF
+
+14.3 main.load_rom
+
+    Carrega ROM a partir de arquivo .hex OU binário:
+        - Se primeiros bytes são ':' → interpreta como Intel HEX
+        - Senão → carrega até 0x2000 bytes
+    Nota: duplica funcionalidade de hexutil.parse_intel_hex. Poderia ser
+    unificado no futuro.
+
+
+------------------------------------------------------------------------------
+ 15. PTYBRIDGE
+------------------------------------------------------------------------------
+
+15.1 Criação
+
+    pty.openpty() → (master, slave)
+    slave_name = os.ttyname(slave)
+
+    Configuração:
+        - master não-bloqueante (fcntl O_NONBLOCK)
+        - slave em raw mode (tty.setraw) — sem echo, sem processamento
+        - slave é FECHADO no processo do emulador
+
+    Por que fechar o slave: o caminho /dev/pts/N continua existindo e
+    pode ser aberto por processos externos (picocom). Manter o slave
+    aberto no emulador faria com que a leitura do master não retornasse
+    EIO, mascarando o estado "desconectado".
+
+15.2 Verificação de conexão (is_connected)
+
+    Inspeciona /proc/*/fd procurando links simbólicos que apontem para
+    slave_name. Exclui o próprio PID.
+
+    Cache: 500 ms (evita polling caro a 60 Hz).
+
+    Retorna True se algum OUTRO processo tem a PTY aberta.
+    Usado apenas para pintar o indicador de status na GUI.
+
+15.3 Thread reader
+
+    Loop:
+        r, _, _ = select([master], [], [], 0.05)
+        if r:
+            data = os.read(master, 256)
+            for b in data: serial.send_byte(b)
+
+    EIO do master (ninguém do lado slave): tratado como "ocioso" —
+    continua rodando, não é erro.
+
+15.4 Callback TX
+
+    serial.on_tx_byte = self._on_tx
+    _on_tx(byte): os.write(master, bytes([byte]))
+    (silencia BlockingIOError/OSError)
+
+15.5 Stop
+
+    running = False → thread.join() → close(master).
+
+
+------------------------------------------------------------------------------
+ 16. LIMITAÇÕES CONHECIDAS
+------------------------------------------------------------------------------
+
+16.1 Ciclos de CPU aproximados
+
+    Nem todas as instruções têm ciclos exatos do Z80 (especialmente
+    instruções com prefixo DD/FD/ED). O total é coerente para o uso
+    pretendido (temporização de serial/ACIA), mas não é preciso o
+    suficiente para benchmarks.
+
+16.2 Z80 incompleto
+
+    Opcodes não implementados retornam 4 ciclos silenciosamente.
+    Alguns ED variants (LD (nn),IX/IY, NEG, etc.) podem não estar
+    completos. Para o firmware SCMonitor e a maioria dos programas de
+    usuário, é suficiente.
+
+16.3 HD44780 sem CGRAM
+
+    A GUI não desenha os 8 caracteres customizados da CGRAM. Apenas
+    ASCII 32-126.
+
+16.4 Software step não ticka serial/ACIA
+
+    Consequência de chamar cpu.step() direto. Ao retomar (F5), o timing
+    volta ao normal.
+
+16.5 `_possible_next_pcs` e `step_instruction`
+
+    Código morto. `SBC` não tem `step_instruction`, e `Z80.step` sempre
+    existe, então o fallback nunca é executado. Pode ser removido, ou
+    a intenção original (stepping com verificação de BP) pode ser
+    implementada.
+
+16.6 load_rom duplica parse_intel_hex
+
+    main.load_rom() reimplementa parte de hexutil.parse_intel_hex() para
+    ROM. Funcionalmente equivalente, mas com um limite de 0x2000 bytes
+    hardcoded.
+
+16.7 Buffer da matriz em 3E00h
+
+    As dicas da GUI mencionam "buffer 3E00h" para a matriz. O emulador
+    não escreve em 0x3E00 — a representação viva é matrix_buffer
+    (bytearray(8) do SBC). O firmware é que copia matrix_buffer para
+    0x3E00 para persistir o estado em RAM. Se você usar o monitor para
+    inspecionar 0x3E00, verá o que o firmware gravou, não o estado
+    instantâneo da matriz.
+
+==============================================================================
+ Fim do Manual Técnico.
+==============================================================================

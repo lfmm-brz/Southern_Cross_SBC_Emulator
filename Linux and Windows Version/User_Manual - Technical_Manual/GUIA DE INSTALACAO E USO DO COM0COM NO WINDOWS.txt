@@ -1,0 +1,284 @@
+==============================================================================
+ GUIA DE INSTALACAO E USO DO COM0COM NO WINDOWS
+==============================================================================
+
+Idioma: Portugues
+Aplicacao: emulador Z80 Southern Cross SBC (bridge serial)
+
+
+------------------------------------------------------------------------------
+ VISAO GERAL
+------------------------------------------------------------------------------
+
+O emulador usa PTYs no Linux, que nao existem no Windows. Para a ponte
+serial funcionar no Windows, e necessario um par de portas COM virtuais
+interligadas — papel do com0com. Uma porta (ex.: COM10) fica com o
+emulador; a outra (ex.: COM11) fica com o seu terminal (PuTTY, Tera Term,
+RealTerm).
+
+    Emulador  ->  COM10  <->  COM11  ->  Terminal (PuTTY)
+              (com0com cria o "cabo null-modem" virtual)
+
+
+------------------------------------------------------------------------------
+ PASSO 1 — ESCOLHER A VERSAO CORRETA DO COM0COM
+------------------------------------------------------------------------------
+
+O com0com e um driver de kernel. O Windows 10 (build 1607+) e o Windows 11
+exigem drivers assinados; versoes antigas nao carregam.
+
+    Versao                          Assinatura    Compatibilidade
+    ------------------------------  ------------  ------------------
+    2.2.2.0 (signed x64)            Assinada      Win 7, 10, 11
+    3.0.0.0 (signed)                Assinada      Win 7, 10, 11
+    2.2.2.0 / 3.0.0.0 nao assinada  Nao assinada  exige test-signing
+
+Recomendacao: use a versao 2.2.2.0 assinada para x64. Ela e citada como
+testada com sucesso no Windows 10 e Windows 11 e dispensa o modo
+"test signing".
+
+Links:
+
+    2.2.2.0 signed:
+        https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/
+
+    3.0.0.0 signed:
+        pagina do projeto no SourceForge (procure
+        com0com-3.0.0.0-i386-and-x64-signed.zip)
+
+NOTA Windows 7: se usar uma versao nao assinada, sera preciso ativar o
+modo de teste com:
+
+    bcdedit.exe -set TESTSIGNING ON
+
+e reiniciar. Com a versao assinada, isso nao e necessario.
+
+
+------------------------------------------------------------------------------
+ PASSO 2 — INSTALAR O COM0COM
+------------------------------------------------------------------------------
+
+1. Baixe o ZIP da versao escolhida e extraia para uma pasta temporaria.
+
+2. Execute o instalador COMO ADMINISTRADOR:
+
+     - 64 bits: Setup_com0com_v3.0.0.0_W7_x64_signed.exe
+       (ou o equivalente 2.2.2.0)
+
+     - 32 bits: Setup_com0com_v3.0.0.0_W7_x86_signed.exe
+
+3. Na tela de selecao de componentes, mantenha todos os padroes
+   (drivers + ferramentas de configuracao).
+
+4. Aceite o aviso do UAC (Controle de Conta de Usuario) clicando em Sim.
+
+5. Se o Assistente de Novo Hardware aparecer:
+
+     - Selecione "Nao, desta vez nao" -> Avancar
+     - Selecione "Instalar o software automaticamente (Recomendado)"
+       -> Avancar
+
+6. Ao final, UM PAR PADRAO CNCA0 <-> CNCB0 ja estara criado. Voce pode
+   usa-lo ou criar um par com nomes COMx (recomendado, para
+   compatibilidade com pyserial).
+
+VERIFICACAO: abra o Gerenciador de Dispositivos e procure em "com0com -
+serial port emulators" (nao em "Portas COM e LPT"). Nao deve haver ponto
+de exclamacao amarelo.
+
+NOTA Windows 11: se aparecer o Code 52 (driver nao assinado), instale a
+atualizacao opcional "Vyacheslav Frolov - CNCPorts" em:
+
+    Configuracoes -> Windows Update -> Opcoes avancadas
+                 -> Atualizacoes opcionais
+
+Isso corrige o problema na maioria dos casos.
+
+
+------------------------------------------------------------------------------
+ PASSO 3 — CRIAR O PAR DE PORTAS COM
+------------------------------------------------------------------------------
+
+Voce tem duas opcoes. A linha de comando e mais rapida e reproduzivel; a
+GUI e mais visual.
+
+OPCAO A — LINHA DE COMANDO (RECOMENDADA)
+
+1. Abra o Menu Iniciar e procure por "Setup Command Prompt"
+   (atalho instalado pelo com0com).
+
+2. No prompt que abrir, digite:
+
+     install PortName=COM10 PortName=COM11
+
+3. Pressione Enter. O com0com criara tres dispositivos virtuais e o par
+   COM10 <-> COM11.
+
+4. Para confirmar, digite:
+
+     list
+
+   Voce deve ver CNCA0 e CNCB0 associados a COM10 e COM11 (ou os nomes
+   que escolheu).
+
+ESCOLHA NOMES LIVRES. Evite COM1-COM4 se tiver portas fisicas. Numeros
+altos (>= 10) raramente conflitam. Se quiser remover um par depois, use
+remove seguido do indice mostrado por list.
+
+OPCAO B — INTERFACE GRAFICA
+
+1. Navegue ate a pasta de instalacao (normalmente
+   C:\Program Files (x86)\com0com\).
+
+2. Execute setupg.exe (a GUI; o setup.exe e o instalador e nao deve ser
+   usado para configurar).
+
+3. Clique em Add Pair.
+
+4. Nos campos, digite COM10 e COM11 (ou outros nomes livres).
+
+5. Clique em Apply. O par e criado imediatamente.
+
+
+------------------------------------------------------------------------------
+ PASSO 4 — CONFIGURAR O EMULADOR
+------------------------------------------------------------------------------
+
+O pty_serial.py adaptado para Windows le a porta da variavel de ambiente
+SBC_SERIAL_PORT.
+
+OPCAO A — DEFINIR NO cmd.exe (vale para a sessao atual)
+
+    set SBC_SERIAL_PORT=COM10
+    cd C:\caminho\para\SBC-z80
+    python main.py SCM18-SC.hex
+
+OPCAO B — DEFINIR PERMANENTEMENTE
+
+1. Abra Propriedades do Sistema -> Variaveis de Ambiente (ou execute
+   sysdm.cpl).
+
+2. Em Variaveis do usuario, clique em Novo.
+
+3. Nome: SBC_SERIAL_PORT   Valor: COM10
+
+4. Opcional: SBC_SERIAL_BAUD = 4800 (se omitido, o padrao e 4800).
+
+5. Feche e reabra o terminal para que a variavel passe a valer.
+
+OPCAO C — DEFINIR NO POWERSHELL
+
+    $env:SBC_SERIAL_PORT = "COM10"
+    python main.py SCM18-SC.hex
+
+CONFIRMACAO: na saida do emulador deve aparecer:
+
+    [Serial bit-bang] COM10
+        Connect a terminal (PuTTY/Tera Term) to the OTHER COM port
+        of the com0com pair, at 4800 baud.
+    [Serial ACIA]     COM11
+
+Se voce quiser apenas uma porta (sem ACIA), passe --no-acia. Se nao
+quiser serial algum, passe --no-pty e ignore todo este guia.
+
+
+------------------------------------------------------------------------------
+ PASSO 5 — CONECTAR O TERMINAL
+------------------------------------------------------------------------------
+
+Use PuTTY, Tera Term, RealTerm ou qualquer terminal serial.
+
+Configuracao:
+
+    Parametro         Valor
+    ----------------  -------------------------------------------
+    Porta             COM11 (a OUTRA porta do par, nao COM10)
+    Velocidade        4800 baud
+    Bits de dados     8
+    Paridade          Nenhuma
+    Bits de parada    1
+    Controle de fluxo Nenhum
+
+No PuTTY: escolha Serial, preencha "Serial line" com COM11, "Speed" com
+4800, e clique em Open.
+
+
+------------------------------------------------------------------------------
+ PASSO 6 — TESTAR A COMUNICACAO
+------------------------------------------------------------------------------
+
+1. Com o emulador rodando e o PuTTY aberto em COM11, pressione Fn + Fn
+   (F1 duas vezes) no teclado virtual do emulador. Isso entra no SCBUG
+   (monitor serial).
+
+2. No PuTTY, digite H e Enter. Deve aparecer a lista de comandos do
+   SCBUG (D, M, G, H, T, I, X).
+
+3. Digite D 2000 e Enter. Deve aparecer um dump da memoria.
+
+Se o PuTTY mostrar caracteres estranhos, verifique se a velocidade esta
+em 4800 dos dois lados. Se nao aparecer nada, confirme que esta conectado
+a porta oposta (COM11, nao COM10).
+
+
+------------------------------------------------------------------------------
+ SOLUCAO DE PROBLEMAS
+------------------------------------------------------------------------------
+
+    Sintoma                        Causa provavel         Correcao
+    -----------------------------  ----------------------  ----------------
+    Ponto de exclamacao amarelo    Driver nao assinado     Use versao
+    no Gerenciador de Dispositivos                         assinada; no
+                                                           Win11 instale
+                                                           Vyacheslav
+                                                           Frolov -
+                                                           CNCPorts
+
+    Emulador imprime "Serial:      Variavel nao definida   Defina
+    Disabled: SBC_SERIAL_PORT                              SBC_SERIAL_PORT
+    not set"                                               =COM10 e
+                                                           reabra o
+                                                           terminal
+
+    FileNotFoundError /            Porta inexistente ou    Rode list no
+    could not open port 'COM10'    ja em uso               Setup Command
+                                                           Prompt; feche
+                                                           outros
+                                                           programas que
+                                                           usem COM10
+
+    PuTTY conecta mas nao ve       Conectado a porta       Use a porta
+    dados                          errada                  oposta a do
+                                                           emulador
+
+    pyserial is not installed      Dependencia faltando    pip install
+                                                           pyserial
+
+    Windows 7 exige reinicio       Modo de teste           Prefira a
+    para carregar o driver                                 versao
+                                                           assinada; se
+                                                           nao houver,
+                                                           bcdedit -set
+                                                           TESTSIGNING ON
+                                                           + reiniciar
+
+    Dois pares criados, um nao     Par padrao              Inofensivo; ou
+    usado                          CNCA0/CNCB0 permanece   remova com
+                                                           remove no Setup
+                                                           Command Prompt
+
+
+------------------------------------------------------------------------------
+ DESINSTALAR O COM0COM
+------------------------------------------------------------------------------
+
+1. Painel de Controle -> Programas e Recursos
+
+2. Selecione "Null-modem emulator (com0com)" -> Desinstalar
+
+3. Reinicie se solicitado.
+
+
+==============================================================================
+ Fim do guia (Portugues).
+==============================================================================
