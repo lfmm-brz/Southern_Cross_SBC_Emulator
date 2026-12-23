@@ -1,0 +1,542 @@
+==============================================================================
+ Z80 SOUTHERN CROSS SBC EMULATOR — MANUAL DO USUÁRIO
+ Rev 3.3 (single-screen layout)
+==============================================================================
+
+Sumário
+  1.  Introdução
+  2.  Iniciando o emulador
+  3.  A tela principal
+  4.  O painel "Peripherals"
+  5.  O painel "Debugger"
+  6.  O painel "Memory"
+  7.  Displays de 7 segmentos e LEDs
+  8.  Teclado virtual e teclado físico
+  9.  Fluxo de trabalho sugerido
+  10. Breakpoints
+  11. Single-step (hardware e software)
+  12. Modo de edição de memória
+  13. Carregar e salvar arquivos Intel HEX
+  14. Portas seriais e terminal SCBUG
+  15. Comandos do firmware (Fn + tecla)
+  16. Tabela de atalhos de teclado
+  17. Solução de problemas
+
+
+------------------------------------------------------------------------------
+ 1. INTRODUÇÃO
+------------------------------------------------------------------------------
+
+Este emulador reproduz o Southern Cross SBC Rev 3.3 (Z80 a 4 MHz, 8 KB de ROM,
+8 KB de RAM, display de 7 segmentos, LCD HD44780 20x4, matriz 8x8 de LEDs,
+placa de relés, teclado hexadecimal 4x5, porta serial bit-bang e ACIA 6850).
+
+O firmware original (SCMon/SCBUG) roda na íntegra. Você pode carregar seus
+próprios programas em 0x2000 e executá-los exatamente como no hardware real.
+
+A interface é uma única janela com três colunas:
+  - Coluna esquerda  : Peripherals (LCD, matriz, relés, portas seriais)
+  - Coluna do meio   : Debugger + Memory (registradores e dump de memória)
+  - Coluna direita   : displays de 7 segmentos, LEDs, teclado virtual e
+                       botão de Reset
+
+
+------------------------------------------------------------------------------
+ 2. INICIANDO O EMULADOR
+------------------------------------------------------------------------------
+
+Prepare o ambiente:
+
+    1. Crie a pasta SCC, copie para esta pasta os arquivos baixados.
+    2. cd SCC
+    3. python3 -m venv venv
+    4. source venv/bin/activate
+    5. pip install -r requirements.txt
+
+Comando básico:
+
+    python3 main.py SCM18-SC.hex
+
+Flags opcionais:
+
+    --no-acia   Desabilita o ACIA 6850 e sua PTY dedicada.
+    --no-pty    Desabilita o bridge PTY bit-bang (sem portas seriais).
+
+Ao iniciar, o emulador imprime no console os caminhos das PTYs criadas:
+
+    [PTY bit-bang] /dev/pts/N
+    [PTY ACIA]     /dev/pts/M
+
+Anote esses caminhos — serão usados por programas externos (picocom,
+z80_serial_asm.py, z80_asm_gui.py).
+
+
+------------------------------------------------------------------------------
+ 3. A TELA PRINCIPAL
+------------------------------------------------------------------------------
+
+Layout em três colunas (1050 x 690 pixels):
+
+    +------------------+------------------+-------------------------+
+    |   Peripherals    |    Debugger      |   ADDRESS | DATA        |
+    |                  |                  |   [0][0][0][0][0][0]    |
+    |  LCD 20x4        |  Registradores   |                         |
+    |                  |  ou estado do    |   [Reset]  (HALT)(PWR)  |
+    |  Matriz 8x8      |  monitor         |            (SPK)        |
+    |                  |                  |                         |
+    |  Relés           |  Memory          |   Teclado virtual 4x5   |
+    |                  |  [<<][>>][Edit]  |                         |
+    |  Serial          |  [Clear]         |   Dicas de uso          |
+    |                  |  Dump de 128 B   |                         |
+    +------------------+------------------+-------------------------+
+
+
+------------------------------------------------------------------------------
+ 4. O PAINEL "Peripherals"
+------------------------------------------------------------------------------
+
+4.1 LCD 20x4 (HD44780)
+    Reproduz o LCD do hardware. Mostra o que o firmware escreveu via portas
+    0x90 (dados) e 0x91 (controle). Cursor piscante quando display_on e
+    cursor_on estão ativos no controlador.
+
+4.2 Matriz 8x8 de LEDs
+    Simula o display de matriz. Teste com Fn + E (SCOPE) no teclado virtual.
+    Cada célula acende em amarelo quando o bit correspondente está 1.
+
+4.3 Relés
+    Simula a placa de relés (8 saídas). Teste com Fn + D (RELSQR). Cada relé
+    acende em azul quando ativo.
+
+4.4 Portas seriais
+    - "PTY bit-bang": porta serial via software (bit-bang em IO port 0x85).
+      O firmware original usa esta porta para o SCMonitor serial (SCBUG).
+    - "PTY ACIA": porta serial do chip Motorola 6850 emulado.
+    - A cor do texto indica o estado: verde = livre, vermelho = conectado
+      (algum processo externo abriu a PTY).
+    - Exemplo de conexão:  picocom --nolock -b 4800 /dev/pts/N
+
+
+------------------------------------------------------------------------------
+ 5. O PAINEL "Debugger"
+------------------------------------------------------------------------------
+
+O painel muda de acordo com o estado do PC:
+
+5.1 Monitor rodando (PC < 0x2000)
+    Mostra "HARDWARE STEP: OFF/ON" e, se pausado, o banner de pausa.
+    Os registradores do Z80 não são exibidos (o monitor não os expõe).
+
+5.2 Código do usuário (PC em 0x2000-0x3FFF) ou SSTEP ativo
+    Mostra título verde "USER CODE (STEP enabled)" seguido de:
+        PC, SP, AF, BC, DE, HL, IX, IY, I, R, IM
+        Flags: S, Z, H, P/V, N, C
+    Se estiver em SSTEP (single-step de hardware), os valores são lidos da
+    área de salvamento do monitor em RAM (0x3F41-0x3F50) — são os
+    registradores que o próprio firmware salvou.
+
+5.3 Caixa azul de disassembler
+    Aparece quando HARDWARE STEP está ON ou quando o emulador está pausado.
+    Mostra o endereço, os bytes e o mnemônico da instrução atual:
+        @2006h
+        3D
+        DEC A
+
+5.4 Banner de pausa
+    - Pausado manualmente (F5): "PAUSED" em amarelo.
+    - Pausado por breakpoint   : "PAUSED @ BP XXXX" em vermelho.
+    - Abaixo: "F5: Resume".
+
+
+------------------------------------------------------------------------------
+ 6. O PAINEL "Memory"
+------------------------------------------------------------------------------
+
+Mostra 16 linhas x 8 colunas = 128 bytes a partir de um endereço base.
+
+6.1 Botões
+    <<       Retrocede 128 bytes (base -= 128)
+    >>       Avança   128 bytes (base += 128)
+    Edit     Liga/desliga o modo de edição (fica vermelho quando ativo)
+    Clear    Zera toda a RAM do usuário (0x2000-0x3FFF)
+
+6.2 Cores das células
+    Vermelho com ponto ●   endereço com breakpoint
+    Verde                  endereço = PC atual
+    Amarelo                endereço = HL atual
+    Branco/cinza           demais endereços
+
+6.3 Contador de breakpoints
+    No título "Memory", o sufixo "(N BP)" indica quantos breakpoints estão
+    ativos.
+
+6.4 Clique com o botão direito
+    Alterna breakpoint no endereço clicado. Um ponto vermelho ● aparece
+    antes do valor.
+
+
+------------------------------------------------------------------------------
+ 7. DISPLAYS DE 7 SEGMENTOS E LEDs
+------------------------------------------------------------------------------
+
+7.1 Displays (coluna direita, y=50)
+    6 dígitos, 50 x 90 pixels cada:
+        Posições 0-3 (vermelhas) : ADDRESS (4 dígitos hex)
+        Posições 4-5 (verdes)    : DATA    (2 dígitos hex)
+    O firmware escreve nesses displays via portas 0x84 (segmentos) e
+    0x85 (scan), multiplexados da direita para a esquerda.
+
+    Atenção: os displays mostram o que o FIRMWARE gravou nos latches —
+    não necessariamente o valor do PC ou de um registrador do Z80. O
+    firmware do monitor decide o que exibir em cada momento.
+
+7.2 LEDs (y=205)
+    HALT (vermelho)   aceso quando o Z80 executou HALT
+    PWR  (verde)      sempre aceso
+    SPK  (amarelo)    pisca quando o bit 7 da porta 0x85 está em 1
+                      (permite visualizar músicas geradas pelo firmware)
+
+    Observação: o LED SPK não tem função de mute por clique (era um recurso
+    de uma versão anterior da GUI).
+
+
+------------------------------------------------------------------------------
+ 8. TECLADO VIRTUAL E TECLADO FÍSICO
+------------------------------------------------------------------------------
+
+8.1 Teclado virtual (4 linhas x 5 colunas)
+
+    Linha 1:  Fn   0   1   2   3
+    Linha 2:  AD   4   5   6   7
+    Linha 3:  +    8   9   A   B
+    Linha 4:  -    C   D   E   F
+
+    Clicar em uma tecla equivale a pressioná-la e mantê-la até soltar o
+    botão do mouse. A tecla pressionada fica verde.
+
+8.2 Teclado físico (mapeamento)
+
+    0-9            códigos 0x00-0x09
+    A-F            códigos 0x0A-0x0F
+    F1             Fn     (código 0x10)
+    Tab            AD     (código 0x11)
+    +, =, KP+      +      (código 0x12)
+    -, KP-         -      (código 0x13)
+
+    A tecla Tab tem uma função dupla: quando o emulador está PAUSADO e o
+    HARDWARE STEP está OFF, Tab executa um passo de software (ver seção
+    11.2). Caso contrário, Tab se comporta como a tecla AD.
+
+    Repetição automática: teclas mantidas pressionadas repetem após 300 ms
+    (intervalo de 50 ms entre repetições).
+
+
+------------------------------------------------------------------------------
+ 9. FLUXO DE TRABALHO SUGERIDO
+------------------------------------------------------------------------------
+
+Cenário A — Executar um programa do usuário
+
+    1. Ctrl+O   → selecione um .hex montado em 0x2000
+    2. No teclado virtual: AD 2 0 0 0
+    3. Fn + 0   (GOEXEC)  → o monitor salta para 0x2000
+    4. O PC cruza 0x2000 e o painel do Debugger muda para o modo "user code"
+       (título verde "USER CODE (STEP enabled)")
+
+Cenário B — Depurar o programa
+
+    1. Com o programa carregado, pressione F5 (Pause) antes de dar GO.
+    2. Clique com o botão direito em células da Memory para marcar BPs.
+    3. F5 (Run) — a execução pausa automaticamente ao atingir o BP.
+    4. Use Tab (step de software) ou o SSTEP do monitor (ver seção 11)
+       para avançar instrução por instrução.
+
+Cenário C — Ver o monitor serial (SCBUG)
+
+    1. Conecte no PTY bit-bang:  picocom --nolock -b 4800 /dev/pts/N
+    2. No teclado virtual (Fn + Fn), ou pressione F1 duas vezes para entrar
+       no SCMonitor serial. O texto abaixo será mostrado no terminal.
+    SC-1 Southern Cross Serial Monitor 1.8
+    Hardware Keyboard
+    H for command list
+    >
+
+    3. Os comandos abaixo funcionam no terminal.
+    D AAAA    Display Data at Address AAAA
+              SPACE to CONTINUE, ESC to QUIT
+    T         Toggle Single Stepper
+    M AAAA    Modify Address AAAA
+    G AAAA    GO from AAAA
+    I         Download INTEL Hex
+    X         Exit
+    H         This Help Message
+
+
+
+------------------------------------------------------------------------------
+ 10. BREAKPOINTS
+------------------------------------------------------------------------------
+
+Operações:
+    Right-click em célula de memória   alterna BP no endereço clicado
+    Ctrl + B                           alterna BP no PC atual
+    F8                                 limpa todos os BPs
+    F2 (Reset)                         limpa BPs e o estado de pausa
+
+Comportamento ao atingir um BP:
+    - O emulador pausa ANTES de executar a instrução no endereço marcado.
+    - O PC aponta para o endereço do BP.
+    - Banner "PAUSED @ BP XXXX" aparece em vermelho.
+    - Ao retomar com F5, o BP é ignorado uma única vez (skip_bp_once) e a
+      instrução é executada normalmente. Se você quiser que ele volte a
+      disparar depois, retorne ao mesmo endereço com outro BP ou use Ctrl+B.
+
+Indicadores visuais:
+    - Ponto vermelho ● antes do valor na memória
+    - Contador "(N BP)" no título "Memory"
+    - Banner "PAUSED @ BP XXXX" no painel Debugger
+
+
+------------------------------------------------------------------------------
+ 11. SINGLE-STEP (PASSO A PASSO)
+------------------------------------------------------------------------------
+
+Existem dois modos de single-step, e eles são independentes.
+
+11.1 Single-step de HARDWARE (SSTEP — via firmware do monitor)
+
+    Simula o flip-flop 74HC74 do hardware original que controla o INT do Z80.
+
+    Como ativar:
+        No teclado virtual: Fn + 7  (comando TRACE do monitor)
+        O painel Debugger passa a mostrar "HARDWARE STEP: ON" em laranja.
+        Se o monitor responder, o display de 7 seg mostra "t".
+
+    Como funciona (fluxo):
+        1. O monitor liga o flip-flop de step e dá GO para 0x2000.
+        2. Após 1 instrução do seu código (PC >= 0x2000), o gate de endereço
+           dispara o INT do Z80.
+        3. O Z80 vai para o handler SSTEP (na ROM, endereço < 0x2000).
+        4. O SSTEP salva os registradores em RAM (0x3F41-0x3F50) e exibe
+           nos displays o nome e o valor do primeiro registrador (PC).
+        5. AD no teclado virtual → RETPGM executa 1 instrução e volta a SSTEP.
+        6. + / -               → navega entre registradores.
+        7. Fn                  → RETMON volta ao monitor (HW STEP continua ON).
+        8. Fn + 7              → alterna o flip-flop para OFF; fluxo normal.
+
+    Gate de endereço: pc_before >= 0x2000 (fora da ROM). Syscalls via RST
+    são "passadas por cima" — o INT não dispara durante a syscall porque o
+    código do SSTEP está em 0x04xx (< 0x2000).
+
+11.2 Single-step de SOFTWARE (passo a passo da GUI)
+
+    Executa uma única instrução do Z80 sem depender do firmware.
+
+    Como usar:
+        Com o emulador PAUSADO e HARDWARE STEP em OFF:
+            - Tecla Tab      (no teclado físico)
+            - Botão AD       (no teclado virtual)
+
+    Diferença em relação ao SSTEP:
+        - Não aciona o INT nem o handler SSTEP do firmware.
+        - Não atualiza os displays de 7 segmentos (o firmware não roda).
+        - É mais rápido e mais "limpo" para depuração pura da CPU.
+
+
+------------------------------------------------------------------------------
+ 12. MODO DE EDIÇÃO DE MEMÓRIA
+------------------------------------------------------------------------------
+
+O botão Edit (no painel Memory) alterna o modo de edição. Quando ativo,
+o botão fica vermelho e uma célula fica destacada.
+
+Teclas no modo de edição:
+    0-9, A-F     digita o dígito hexadecimal (acumula até 2 caracteres)
+    Enter        grava o byte, avança para o próximo endereço
+    Backspace    apaga o último dígito digitado
+    Esc / Espaço sai do modo de edição
+
+Ao digitar o segundo dígito hexadecimal, o byte é gravado automaticamente
+e o cursor avança.
+
+O modo de edição usa force_write (permite escrever em ROM também, para
+testes, embora o uso normal seja na RAM).
+
+
+------------------------------------------------------------------------------
+ 13. CARREGAR E SALVAR ARQUIVOS INTEL HEX
+------------------------------------------------------------------------------
+
+Ctrl + O    Abre o diálogo "Load Intel HEX"
+            Filtra por extensões .hex e .ihx
+            Carrega o conteúdo em memória (respeitando o endereço inicial)
+
+Ctrl + S    Abre o diálogo "Save RAM as Intel HEX"
+            Nome padrão: ram.hex
+            Salva toda a RAM do usuário (0x2000-0x3FFF) em formato Intel HEX
+
+Diálogo de arquivos:
+    - Duplo clique em diretório navega para dentro dele
+    - Clique simples em arquivo seleciona (duplo clique / Enter confirma)
+    - Botão "Up Dir"   sobe um nível de diretório
+    - Botão "Open"     (modo load) ou "Save" (modo save)
+    - Botão "Cancel"   fecha o diálogo
+    - Esc              fecha o diálogo
+    - Roda do mouse    (apenas no diálogo) rola a lista de arquivos
+    - No modo save, um campo de texto editável permite digitar o nome:
+        Backspace / Delete / Left / Right / Home / End  editam o texto
+        32..126 ASCII      são inseridos na posição do cursor
+
+Nota: hexutil.preencher lacunas com 0xFF no load e omite linhas
+inteiramente zeradas no save.
+
+
+------------------------------------------------------------------------------
+ 14. PORTAS SERIAIS E TERMINAL SCBUG
+------------------------------------------------------------------------------
+
+14.1 PTY bit-bang
+
+    Criada por main.py ao iniciar o emulador. A comunicação é feita bit a
+    bit via porta 0x85 (bit 6 = TX) e porta 0x86 (bit 7 = RX), a 4800 baud.
+
+    Como conectar:
+        picocom --nolock -b 4800 /dev/pts/N
+
+    Como entrar no SCBUG:
+        No teclado virtual, pressione F1 duas vezes (Fn + Fn).
+
+    Comandos do SCMonitor serial (SCBUG):
+        D AAAA   dump de memória
+        M AAAA   modify (edição de memória)
+        G AAAA   go (executar)
+        H        help
+        I        Intel HEX receive
+        T        trace
+        X        exit
+
+14.2 PTY ACIA
+
+    Criada quando --no-acia não é passado. Comunicação via chip Motorola
+    6850 emulado (portas 0x88/0x89).
+
+    Como conectar:
+        picocom --nolock -b 4800 /dev/pts/M
+
+    Para testar, carregue um programa que faça:
+        LD A, 03h     ; master reset
+        OUT (88h), A
+        LD A, 15h     ; configuração (8 bits, sem paridade, 1 stop)
+        OUT (88h), A
+        LD A, 'H'
+        OUT (89h), A  ; TX de um byte
+
+14.3 Verificação de conexão
+
+    O indicador de status "PTY ..." fica vermelho quando algum OUTRO
+    processo tem a PTY aberta (ex.: picocom). A verificação é feita
+    inspecionando /proc/*/fd em intervalos de 500 ms.
+
+
+------------------------------------------------------------------------------
+ 15. COMANDOS DO FIRMWARE (Fn + tecla)
+------------------------------------------------------------------------------
+
+Estes comandos são do firmware SCMonitor (não do emulador). O emulador
+apenas entrega o código de tecla correspondente (Fn = 0x10) e o firmware
+decide o que fazer.
+
+    Fn + 0   Executa o código no endereço atual
+    Fn + 1   Recebe arquivo Intel HEX pela serial
+    Fn + 2   Marca início do bloco de memória
+    Fn + 3   Marca fim do bloco de memória
+    Fn + 4   Copia o bloco marcado para o endereço atual
+    Fn + 5   Calcula checksum do bloco marcado
+    Fn + 7   Alterna o single-step de hardware (HW STEP)
+    Fn + 8   Toca música de demonstração
+    Fn + A   Toca música programada pelo usuário
+    Fn + C   Jogo de adivinhar número hexadecimal
+    Fn + D   Teste da placa de relés
+    Fn + E   Teste da matriz 8x8
+    Fn + Fn  Abre o terminal serial (a partir do Monitor v1.5+)
+
+
+------------------------------------------------------------------------------
+ 16. TABELA DE ATALHOS DE TECLADO
+------------------------------------------------------------------------------
+
+Tecla          Ação                                       Contexto
+-----------    ---------------------------------------    --------------------
+ESC            Sair do emulador                           global
+               Cancelar diálogo de arquivo                file picker
+               Sair do modo de edição de memória          mem_edit_mode
+
+F1             Fn     (código 0x10)                      global
+F2             Reset do hardware                          global
+F5             Pause / Resume                             global
+F8             Limpa todos os breakpoints                 global
+
+Ctrl + B       Toggle breakpoint no PC atual              global
+Ctrl + O       Abre diálogo "Load Intel HEX"              global
+Ctrl + S       Abre diálogo "Save RAM as Intel HEX"       global
+
+Tab            Step de software  (se pausado e HW STEP OFF)
+               ou AD             (caso contrário)
+
+Shift (L/R)    SHIFT pressionado (bit 6 da porta 0x86)    global
+
+0-9, A-F       código de tecla 0x00-0x0F                   global
++, =, KP+      código de tecla 0x12                        global
+-, KP-         código de tecla 0x13                        global
+
+
+------------------------------------------------------------------------------
+ 17. SOLUÇÃO DE PROBLEMAS
+------------------------------------------------------------------------------
+
+17.1 O PC parece "travado" em um endereço (aliasing visual)
+
+    Sintoma:  Ao rodar um loop apertado (ex.: DEC A / INC B / LD (HL),A /
+              JP START), o PC exibido na memória fica sempre no mesmo
+              endereço, embora os registradores mudem.
+
+    Causa:    A GUI executa exatamente clock_hz // 60 ciclos por frame
+              (60 fps). Se o loop completo consome um número inteiro de
+              T-states que divide clock_hz // 60 (por exemplo, loop de 25
+              T-states com clock de 1.5 MHz → 25000 ciclos/frame = 1000
+              iterações exatas), o PC termina cada frame no mesmo endereço.
+
+    Solução:  Use breakpoints (right-click) em endereços dentro do loop
+              para observar o PC parar em posições diferentes, ou use o
+              single-step (Tab / SSTEP).
+
+17.2 Não consigo conectar no picocom
+
+    - Verifique se a PTY aparece na tela (painel Serial).
+    - Se o texto do PTY estiver verde = livre; vermelho = conectado.
+    - Se o emulador foi iniciado com --no-pty, as PTYs não existem.
+    - Confira o caminho exato impresso no console ao iniciar.
+
+17.3 Ctrl+O não carrega meu .hex
+
+    - Verifique se o .hex é Intel HEX válido (começa com ':').
+    - O endereço inicial do .hex precisa ser 0x2000 para código de usuário.
+    - Erros são reportados no console (ver "LOAD ERROR").
+
+17.4 O Step (Tab) não faz nada
+
+    - Só funciona com o emulador PAUSADO e HARDWARE STEP em OFF.
+    - Se HARDWARE STEP estiver ON, use o SSTEP do monitor (Fn+7 → AD).
+    - Se o emulador estiver rodando (não pausado), pressione F5 primeiro.
+
+17.5 Não consigo ver os registradores
+
+    - O painel Debugger só exibe registradores quando:
+        (a) PC >= 0x2000 (código do usuário), ou
+        (b) o handler SSTEP do monitor está ativo.
+    - Em PC < 0x2000 sem SSTEP, o painel mostra apenas o estado do
+      HARDWARE STEP e o banner de pausa.
+
+==============================================================================
+ Fim do Manual do Usuário.
+==============================================================================

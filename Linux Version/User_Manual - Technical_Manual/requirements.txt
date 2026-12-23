@@ -1,0 +1,12 @@
+# ==============================================================================
+# requirements.txt — LINUX
+# ==============================================================================
+# Install:
+#     pip install -r requirements.txt
+# ==============================================================================
+
+# Interface grafica (obrigatoria em todas as plataformas)
+pygame>=2.0
+
+# Nota: no Linux, o bridge serial usa apenas a biblioteca padrao do Python
+# (pty, fcntl, tty, termios, select). Nenhuma dependencia extra e necessaria.
