@@ -40,9 +40,9 @@ On startup, the emulator prints the PTY paths to the console:
 
 
 Keyboard Shorcut Table:
-'''text
+```text
 Key            Action                                     Context
-
+-----------    ---------------------------------------    --------------------
 ESC            Exit emulator                              global
                Cancel file dialog                         file picker
                Exit memory edit mode                      mem_edit_mode
@@ -64,7 +64,8 @@ Shift (L/R)    SHIFT pressed (bit 6 of port 0x86)         global
 0-9, A-F       key code 0x00-0x0F                         global
 +, =, KP+      key code 0x12                              global
 -, KP-         key code 0x13                              global
-'''
+```
+
 
  Fun + key:
 
