@@ -1,0 +1,17 @@
+Notes
+
+BIN2BCD3: uses repeated subtraction (simpler than division). It runs in ~15–20 µs for values ​​up to 999—negligible compared to the 250 ms delay.
+
+Wrap: after `INC HL`, if `HL >= 1000` (0x3E8), the counter resets to 0. A two-step check avoids a 16-bit comparison.
+
+`LCD_CHAR` preserves `AF` and `HL`, so it does not corrupt the counter or the digits.
+
+`LCD_SETCURSOR` preserves `AF`, `BC`, and `DE`; therefore, the `DE` register used for the delay remains unaffected.
+
+I removed the original `HALT`, as the counter loop is infinite by design. If you need an exit condition for testing, you can add a key/button check inside `COUNTER_LOOP`.
+
+The display is updated in-place: each cycle overwrites the 3 digits at the same position. There is no noticeable flicker because the LCD can process write operations in the microsecond range.
+
+0x30 = ASCII '0' (I used hexadecimal to avoid any assembler-specific dependencies regarding character literals).
+
+

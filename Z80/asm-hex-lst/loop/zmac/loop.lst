@@ -1,0 +1,50 @@
+   1:				; ============================================================
+   2:				;  zmac version 18oct2022        http://48k.ca/zmac.html
+   3:				; ============================================================
+   4:				
+   5:     -	2000          	    ORG 0x2000
+   6:     -	0081          	    RELAY   EQU     0x81
+   7:				        
+   8:    0+7	2000  3E01    	        LD A, 0x01
+   9:    7+4	2002  3C      	LOOP:   INC A
+  10:   11+11	2003  D381    	        OUT (RELAY), A
+  11:   22+13	2005  322020  	        LD (0x2020),A
+  12:   35+17	2008  CD0D20  	        CALL DELAY
+  13:   52+12	200B  18F5    	        JR LOOP
+  14:				
+  15:				; ============================================================
+  16:				; DELAY
+  17:				; ============================================================
+  18:     -	200D          	DELAY:
+  19:   64+11	200D  F5      	    PUSH AF                 ; 11 T
+  20:   75+7	200E  0602    	    LD B, 2                 ; 7 T   - duas passadas externas
+  21:     -	2010          	OUTER:
+  22:   82+10	2010  115046  	    LD DE, 18000            ; 10 T  - contador interno
+  23:     -	2013          	INNER:
+  24:   92+6	2013  1B      	    DEC DE                  ; 6 T
+  25:   98+4	2014  7A      	    LD A, D                 ; 4 T
+  26:  102+4	2015  B3      	    OR E                    ; 4 T
+  27:  106+7+5	2016  20FB    	    JR NZ, INNER            ; 12 T tomado / 7 T último
+  28:  113+8+5	2018  10F6    	    DJNZ OUTER              ; 13 T tomado / 8 T último
+  29:				
+  30:  121+10	201A  F1      	    POP AF                  ; 10 T
+  31:  131+10	201B  C9      	    RET                     ; 10 T
+
+
+
+Statistics:
+
+     4	passes
+     0	jr promotions
+     5	symbols
+    28	bytes
+
+
+
+Symbol Table:
+
+DELAY           200D      8205
+INNER           2013      8211
+LOOP            2002      8194
+OUTER           2010      8208
+RELAY          =81        129

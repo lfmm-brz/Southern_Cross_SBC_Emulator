@@ -1,0 +1,15 @@
+Notas
+
+BIN2BCD3: usa subtração repetida (mais simples que divisão). Roda em ~15–20 µs para valores até 999, insignificante frente aos 250 ms.
+
+Wrap: após INC HL, se HL >= 1000 (0x3E8) o contador volta a 0. A checagem em duas etapas evita comparação 16-bit.
+
+LCD_CHAR preserva AF e HL, então não corrompe o contador nem os dígitos.
+
+LCD_SETCURSOR preserva AF, BC e DE, portanto o DE usado no delay não é afetado.
+
+Removi o HALT original, já que o laço do contador é infinito por natureza. Se quiser uma saída de teste, coloque uma checagem de tecla/botão dentro de COUNTER_LOOP.
+
+O desenho é feito in-place: cada ciclo reescreve os 3 dígitos na mesma posição, sem "flicker" perceptível porque o LCD aceita escritas em µs.
+
+0x30 = '0' ASCII (usei hexadecimal para evitar dependência do assembler quanto a literais de caractere).

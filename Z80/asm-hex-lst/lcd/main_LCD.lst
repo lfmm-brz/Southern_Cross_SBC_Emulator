@@ -1,0 +1,302 @@
+   1:				; ============================================================
+   2:				;  LCD USAGE EXAMPLE
+   3:				;  INPUT:
+   4:				;  HL = pointer to a null-terminated ASCII string
+   5:				;  B  = column (0..19)
+   6:				;  C  = row    (0..3)
+   7:				; ============================================================
+   8:				;  zmac version 18oct2022        http://48k.ca/zmac.html
+   9:				; ============================================================
+  10:     -	2000          	        .ORG 0x2000
+  11:     -	2000          	MAIN:
+  12:    0+17	2000  CD5620  	    CALL LCD_INIT
+  13:				    
+  14:   17+10	2003  212C20  	    LD HL, MSG_HELLO
+  15:   27+7	2006  0603    	    LD B, 3
+  16:   34+7	2008  0E00    	    LD C, 0
+  17:   41+17	200A  CDA520  	    CALL LCD_PUTSTR
+  18:				    
+  19:   58+10	200D  213D20  	    LD HL, MSG_LCD
+  20:   68+7	2010  0605    	    LD B, 5
+  21:   75+7	2012  0E01    	    LD C, 1
+  22:   82+17	2014  CDA520  	    CALL LCD_PUTSTR
+  23:				    
+  24:   99+10	2017  214920  	    LD HL, MSG_OK
+  25:  109+7	201A  0606    	    LD B, 6
+  26:  116+7	201C  0E02    	    LD C, 2
+  27:  123+17	201E  CDA520  	    CALL LCD_PUTSTR
+  28:				    
+  29:  140+10	2021  215220  	    LD HL, MSG_END
+  30:  150+7	2024  0609    	    LD B, 9
+  31:  157+7	2026  0E03    	    LD C, 3
+  32:  164+17	2028  CDA520  	    CALL LCD_PUTSTR
+  33:				    
+  34:  181+4	202B  76      	    HALT
+  35:				
+  36:     -	202C  48656C6C	MSG_HELLO: .DB "Hello, Southern!", 0
+	              6F2C2053
+	              6F757468
+	              65726E21
+	              00
+  37:     -	203D  53432032	MSG_LCD:   .DB "SC 20x4 LCD", 0
+	              30783420
+	              4C434400
+  38:     -	2049  57656C63	MSG_OK:    .DB "Welcome!", 0
+	              6F6D6521
+	              00
+  39:     -	2052  42796500	MSG_END:   .DB "Bye", 0
+  40:				
+  41:				    ; LCD routines
+  42:				    INCLUDE "LCD.asm"
+**** LCD.asm ****
+   1:				; ============================================================
+   2:				;  LCD HD44780 20x4 for Southern Cross SBC
+   3:				;  Emulated hardware:
+   4:				;    0x90 = DATA  (D0-D7)
+   5:				;    0x91 = CTRL  (bit0=RS, bit1=E)  - latch on falling edge of E
+   6:				; ============================================================
+   7:				
+   8:     -	0090          	LCD_DATA    .EQU 0x90
+   9:     -	0091          	LCD_CTRL    .EQU 0x91
+  10:				
+  11:				; ============================================================
+  12:				;  LCD_INIT - Initializes the LCD (call once at boot)
+  13:				;  Does not modify registers.
+  14:				; ============================================================
+  15:     -	2056          	LCD_INIT:
+  16:  185+11	2056  F5      	    PUSH AF
+  17:  196+11	2057  C5      	    PUSH BC
+  18:  207+7	2058  06C8    	    LD B, 200
+  19:  214+17	205A  CD2521  	    CALL LCD_DELAY_LONG
+  20:  231+7	205D  3E38    	    LD A, 0x38            ; Function set: 8-bit, 2 lines, 5x8
+  21:  238+17	205F  CD8320  	    CALL LCD_CMD
+  22:  255+7	2062  3E38    	    LD A, 0x38
+  23:  262+17	2064  CD8320  	    CALL LCD_CMD
+  24:  279+7	2067  3E38    	    LD A, 0x38
+  25:  286+17	2069  CD8320  	    CALL LCD_CMD
+  26:  303+7	206C  3E0C    	    LD A, 0x0C            ; Display ON, cursor OFF, blink OFF
+  27:  310+17	206E  CD8320  	    CALL LCD_CMD
+  28:  327+7	2071  3E01    	    LD A, 0x01            ; Clear display
+  29:  334+17	2073  CD8320  	    CALL LCD_CMD
+  30:  351+7	2076  0664    	    LD B, 100
+  31:  358+17	2078  CD2521  	    CALL LCD_DELAY_LONG
+  32:  375+7	207B  3E06    	    LD A, 0x06            ; Entry mode: increment, no shift
+  33:  382+17	207D  CD8320  	    CALL LCD_CMD
+  34:  399+10	2080  C1      	    POP BC
+  35:  409+10	2081  F1      	    POP AF
+  36:  419+10	2082  C9      	    RET
+  37:				
+  38:				; ============================================================
+  39:				;  LCD_CMD - Sends command (A = byte, RS=0)
+  40:				;  Preserves AF, BC, HL.
+  41:				; ============================================================
+  42:     -	2083          	LCD_CMD:
+  43:  429+11	2083  F5      	    PUSH AF
+  44:  440+11	2084  D390    	    OUT (LCD_DATA), A
+  45:  451+7	2086  3E00    	    LD A, 0x00            ; RS=0, E=0
+  46:  458+11	2088  D391    	    OUT (LCD_CTRL), A
+  47:  469+7	208A  3E02    	    LD A, 0x02            ; RS=0, E=1
+  48:  476+11	208C  D391    	    OUT (LCD_CTRL), A
+  49:  487+7	208E  3E00    	    LD A, 0x00            ; RS=0, E=0 (closes latch)
+  50:  494+11	2090  D391    	    OUT (LCD_CTRL), A
+  51:  505+10	2092  F1      	    POP AF
+  52:  515+10	2093  C9      	    RET
+  53:				
+  54:				; ============================================================
+  55:				;  LCD_CHAR - Sends character (A = ASCII, RS=1)
+  56:				;  Preserves AF, HL. BC may be changed.
+  57:				; ============================================================
+  58:     -	2094          	LCD_CHAR:
+  59:  525+11	2094  F5      	    PUSH AF
+  60:  536+11	2095  D390    	    OUT (LCD_DATA), A
+  61:  547+7	2097  3E01    	    LD A, 0x01            ; RS=1, E=0
+  62:  554+11	2099  D391    	    OUT (LCD_CTRL), A
+  63:  565+7	209B  3E03    	    LD A, 0x03            ; RS=1, E=1
+  64:  572+11	209D  D391    	    OUT (LCD_CTRL), A
+  65:  583+7	209F  3E01    	    LD A, 0x01            ; RS=1, E=0 (closes latch)
+  66:  590+11	20A1  D391    	    OUT (LCD_CTRL), A
+  67:  601+10	20A3  F1      	    POP AF
+  68:  611+10	20A4  C9      	    RET
+  69:				
+  70:				; ============================================================
+  71:				;  LCD_PUTSTR - Writes string at (column, line)
+  72:				;
+  73:				;  INPUT:
+  74:				;    HL = pointer to null-terminated ASCII string
+  75:				;    B  = column (0..19)
+  76:				;    C  = line   (0..3)
+  77:				;
+  78:				;  OUTPUT:
+  79:				;    HL = points to byte after null terminator
+  80:				;    B  = final column (20 if end of line reached)
+  81:				;    C  = line (unchanged)
+  82:				;
+  83:				;  PRESERVES: DE
+  84:				;  MODIFIES: A, B, C, HL
+  85:				; ============================================================
+  86:     -	20A5          	LCD_PUTSTR:
+  87:  621+11	20A5  D5      	    PUSH DE
+  88:				    
+  89:				    ; Sanitize line
+  90:  632+4	20A6  79      	    LD A, C
+  91:  636+7	20A7  E603    	    AND 0x03
+  92:  643+4	20A9  4F      	    LD C, A
+  93:				    
+  94:				    ; Sanitize column
+  95:  647+4	20AA  78      	    LD A, B
+  96:  651+7	20AB  FE14    	    CP 20
+  97:  658+7+5	20AD  3802    	    JR C, .col_ok
+  98:  665+7	20AF  0613    	    LD B, 19
+  99:     -	20B1          	.col_ok:
+ 100:				    
+ 101:				    ; Calculate DDRAM base of line
+ 102:  672+4	20B1  79      	    LD A, C
+ 103:  676+4	20B2  B7      	    OR A
+ 104:  680+7+5	20B3  2004    	    JR NZ, .l1
+ 105:  687+7	20B5  1600    	    LD D, 0x00
+ 106:  694+12	20B7  1812    	    JR .base
+ 107:  706+7	20B9  FE01    	.l1: CP 1
+ 108:  713+7+5	20BB  2004    	    JR NZ, .l2
+ 109:  720+7	20BD  1640    	    LD D, 0x40
+ 110:  727+12	20BF  180A    	    JR .base
+ 111:  739+7	20C1  FE02    	.l2: CP 2
+ 112:  746+7+5	20C3  2004    	    JR NZ, .l3
+ 113:  753+7	20C5  1614    	    LD D, 0x14
+ 114:  760+12	20C7  1802    	    JR .base
+ 115:  772+7	20C9  1654    	.l3: LD D, 0x54
+ 116:     -	20CB          	.base:
+ 117:				    
+ 118:				    ; "Set DDRAM address" command
+ 119:  779+4	20CB  7A      	    LD A, D
+ 120:  783+4	20CC  80      	    ADD A, B
+ 121:  787+7	20CD  F680    	    OR 0x80
+ 122:  794+17	20CF  CD8320  	    CALL LCD_CMD
+ 123:				    
+ 124:				    ; Write string (truncates at end of line)
+ 125:     -	20D2          	.loop:
+ 126:  811+7	20D2  7E      	    LD A, (HL)
+ 127:  818+4	20D3  B7      	    OR A
+ 128:  822+7+5	20D4  280D    	    JR Z, .done
+ 129:  829+4	20D6  78      	    LD A, B
+ 130:  833+7	20D7  FE14    	    CP 20
+ 131:  840+7+5	20D9  3008    	    JR NC, .done
+ 132:  847+7	20DB  7E      	    LD A, (HL)
+ 133:  854+17	20DC  CD9420  	    CALL LCD_CHAR
+ 134:  871+6	20DF  23      	    INC HL
+ 135:  877+4	20E0  04      	    INC B
+ 136:  881+12	20E1  18EF    	    JR .loop
+ 137:     -	20E3          	.done:
+ 138:  893+10	20E3  D1      	    POP DE
+ 139:  903+10	20E4  C9      	    RET
+ 140:				
+ 141:				; ============================================================
+ 142:				;  LCD_CLEAR - Clears display and returns cursor to home
+ 143:				; ============================================================
+ 144:     -	20E5          	LCD_CLEAR:
+ 145:  913+11	20E5  F5      	    PUSH AF
+ 146:  924+7	20E6  3E01    	    LD A, 0x01
+ 147:  931+17	20E8  CD8320  	    CALL LCD_CMD
+ 148:  948+7	20EB  0664    	    LD B, 100
+ 149:  955+17	20ED  CD2521  	    CALL LCD_DELAY_LONG
+ 150:  972+10	20F0  F1      	    POP AF
+ 151:  982+10	20F1  C9      	    RET
+ 152:				
+ 153:				; ============================================================
+ 154:				;  LCD_SETCURSOR - Only positions the cursor
+ 155:				;  B = column, C = line
+ 156:				; ============================================================
+ 157:     -	20F2          	LCD_SETCURSOR:
+ 158:  992+11	20F2  F5      	        PUSH AF
+ 159: 1003+11	20F3  C5      	        PUSH BC
+ 160: 1014+11	20F4  D5      	        PUSH DE
+ 161: 1025+4	20F5  79      	        LD A, C
+ 162: 1029+7	20F6  E603    	        AND 0x03
+ 163: 1036+4	20F8  4F      	        LD C, A
+ 164: 1040+4	20F9  78      	        LD A, B
+ 165: 1044+7	20FA  FE14    	        CP 20
+ 166: 1051+7+5	20FC  3802    	        JR C, .ok
+ 167: 1058+7	20FE  0613    	        LD B, 19
+ 168:     -	2100          	.ok:
+ 169: 1065+4	2100  79      	        LD A, C
+ 170: 1069+4	2101  B7      	        OR A
+ 171: 1073+7+5	2102  2004    	        JR NZ, .l11
+ 172: 1080+7	2104  1600    	        LD D, 0x00
+ 173: 1087+12	2106  1812    	        JR .apply
+ 174: 1099+7	2108  FE01    	.l11:   CP 1
+ 175: 1106+7+5	210A  2004    	        JR NZ, .l22
+ 176: 1113+7	210C  1640    	        LD D, 0x40
+ 177: 1120+12	210E  180A    	        JR .apply
+ 178: 1132+7	2110  FE02    	.l22:   CP 2
+ 179: 1139+7+5	2112  2004    	        JR NZ, .l33
+ 180: 1146+7	2114  1614    	        LD D, 0x14
+ 181: 1153+12	2116  1802    	        JR .apply
+ 182: 1165+7	2118  1654    	.l33:   LD D, 0x54
+ 183:     -	211A          	.apply:
+ 184: 1172+4	211A  7A      	        LD A, D
+ 185: 1176+4	211B  80      	        ADD A, B
+ 186: 1180+7	211C  F680    	        OR 0x80
+ 187: 1187+17	211E  CD8320  	        CALL LCD_CMD
+ 188: 1204+10	2121  D1      	        POP DE
+ 189: 1214+10	2122  C1      	        POP BC
+ 190: 1224+10	2123  F1      	        POP AF
+ 191: 1234+10	2124  C9      	        RET
+ 192:				
+ 193:				; ============================================================
+ 194:				;  Delays (compatibility with real hardware)
+ 195:				; ============================================================
+ 196:     -	2125          	LCD_DELAY_LONG:
+ 197: 1244+11	2125  C5      	    PUSH BC
+ 198: 1255+7	2126  06FF    	    LD B, 255
+ 199:     -	2128          	.d1:
+ 200: 1262+11	2128  C5      	    PUSH BC
+ 201: 1273+7	2129  0664    	    LD B, 100
+ 202:     -	212B          	.d2:
+ 203: 1280+8+5	212B  10FE    	    DJNZ .d2
+ 204: 1288+10	212D  C1      	    POP BC
+ 205: 1298+8+5	212E  10F8    	    DJNZ .d1
+ 206: 1306+10	2130  C1      	    POP BC
+ 207: 1316+10	2131  C9      	    RET
+ 208:				
+**** main_LCD.asm ****
+
+
+
+Statistics:
+
+     4	passes
+     0	jr promotions
+    28	symbols
+   306	bytes
+
+
+
+Symbol Table:
+
+.apply          211A      8474
+.base           20CB      8395
+.col_ok         20B1      8369
+.d1             2128      8488
+.d2             212B      8491
+.done           20E3      8419
+.l1             20B9      8377
+.l11            2108      8456
+.l2             20C1      8385
+.l22            2110      8464
+.l3             20C9      8393
+.l33            2118      8472
+.loop           20D2      8402
+.ok             2100      8448
+LCD_CHAR        2094      8340
+LCD_CLEAR       20E5      8421
+LCD_CMD         2083      8323
+LCD_CTRL       =91        145
+LCD_DATA       =90        144
+LCD_DELAY_LONG  2125      8485
+LCD_INIT        2056      8278
+LCD_PUTSTR      20A5      8357
+LCD_SETCURSOR   20F2      8434
+MAIN            2000      8192
+MSG_END         2052      8274
+MSG_HELLO       202C      8236
+MSG_LCD         203D      8253
+MSG_OK          2049      8265
