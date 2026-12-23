@@ -42,7 +42,7 @@ On startup, the emulator prints the PTY paths to the console:
 Keyboard Shorcut Table:
 ```text
 Key            Action                                     Context
------------    ---------------------------------------    --------------------
+
 ESC            Exit emulator                              global
                Cancel file dialog                         file picker
                Exit memory edit mode                      mem_edit_mode
